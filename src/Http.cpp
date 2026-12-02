@@ -209,20 +209,15 @@ namespace HttpServer::Http
   }
 
   template <>
-  unsigned Http::handle<MethodEnum::GET, Compression::NONE>(const HeadState &state, const RequestHead &head, io_packet_desc *rx_desc)
+  unsigned Http::handle<MethodEnum::GET, Compression::NONE>(const HeadState &state, const RequestHead &head, char *tx_ptr)
   {
     ErrorCode error_code = ErrorCode::Count;
 
     char date_buff[64];
-    unsigned full_len = 0;
 
     const auto now_sec = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     const std::time_t time_t_now = std::chrono::system_clock::to_time_t(now_sec);
     const auto date = get_http_date(time_t_now, &date_buff[0]);
-
-    auto *socket = reinterpret_cast<HttpServer::Socket *>(rx_desc->socket_owner);
-    io_packet_desc *tx_desc = socket->wait_for_tx_packet();
-    auto *tx_ptr = socket->get_tx_umem_ptr() + tx_desc->addr;
 
     HttpResponse response(tx_ptr, 200, date);
     MimeType mime_type = MimeType::HTML;
@@ -232,14 +227,7 @@ namespace HttpServer::Http
     {
       error_code = ErrorCode::InternalServerError;
       const size_t len = craft_http_error_response(tx_ptr, error_code);
-      full_len = response.write_len(len);
-      tx_desc->len = full_len;
-      tx_desc->client_fd = rx_desc->client_fd;
-
-      socket->wait_for_tx_release(tx_desc);
-      socket->wait_for_rx_release(rx_desc);
-
-      return 1;
+      return response.write_len(len);
     }
 
     if(head.path == "/")
@@ -258,6 +246,7 @@ namespace HttpServer::Http
 
     const auto it = HttpServer::raw_files.find(file_name);
 
+    unsigned full_len = 0;
     if(it != HttpServer::raw_files.end())
     {
       char *body = response.get_body();
@@ -271,30 +260,19 @@ namespace HttpServer::Http
       full_len = response.write_len(len);
     }
 
-    tx_desc->len = full_len;
-    tx_desc->client_fd = rx_desc->client_fd;
-
-    socket->wait_for_tx_release(tx_desc);
-    socket->wait_for_rx_release(rx_desc);
-
-    return 0;
+    return full_len;
   }
 
   template <>
-  unsigned Http::handle<MethodEnum::GET, Compression::GZIP>(const HeadState &state, const RequestHead &head, io_packet_desc *rx_desc)
+  unsigned Http::handle<MethodEnum::GET, Compression::GZIP>(const HeadState &state, const RequestHead &head, char *tx_ptr)
   {
     ErrorCode error_code = ErrorCode::Count;
 
     char date_buff[64];
-    unsigned full_len = 0;
 
     const auto now_sec = std::chrono::floor<std::chrono::seconds>(std::chrono::system_clock::now());
     const std::time_t time_t_now = std::chrono::system_clock::to_time_t(now_sec);
     const auto date = get_http_date(time_t_now, &date_buff[0]);
-
-    auto *socket = reinterpret_cast<HttpServer::Socket *>(rx_desc->socket_owner);
-    io_packet_desc *tx_desc = socket->wait_for_tx_packet();
-    auto *tx_ptr = socket->get_tx_umem_ptr() + tx_desc->addr;
 
     HttpResponse response(tx_ptr, 200, date);
     MimeType mime_type = MimeType::HTML;
@@ -304,14 +282,7 @@ namespace HttpServer::Http
     {
       error_code = ErrorCode::InternalServerError;
       const size_t len = craft_http_error_response(tx_ptr, error_code);
-      full_len = response.write_len(len);
-      tx_desc->len = full_len;
-      tx_desc->client_fd = rx_desc->client_fd;
-
-      socket->wait_for_tx_release(tx_desc);
-      socket->wait_for_rx_release(rx_desc);
-
-      return 1;
+      return response.write_len(len);
     }
 
     if(head.path == "/")
@@ -331,6 +302,7 @@ namespace HttpServer::Http
 
     const auto it = HttpServer::compressed_files.find(file_name);
 
+    unsigned full_len = 0;
     if(it != HttpServer::compressed_files.end())
     {
       char *body = response.get_body();
@@ -344,21 +316,18 @@ namespace HttpServer::Http
       full_len = response.write_len(len);
     }
 
-    tx_desc->len = full_len;
-    tx_desc->client_fd = rx_desc->client_fd;
-
-    socket->wait_for_tx_release(tx_desc);
-    socket->wait_for_rx_release(rx_desc);
-
-    return 0;
+    return full_len;
   }
 
   void Http::handle_rx(io_packet_desc *rx_desc)
   {
     auto *socket = reinterpret_cast<HttpServer::Socket *>(rx_desc->socket_owner);
-    std::string_view view(socket->get_rx_umem_ptr() + rx_desc->addr, rx_desc->len);
+    std::string_view rx_view(socket->get_rx_umem_ptr() + rx_desc->addr, rx_desc->len);
+    io_packet_desc *tx_desc = socket->wait_for_tx_packet();
+    auto *tx_ptr = socket->get_tx_umem_ptr() + tx_desc->addr;
+    tx_desc->client_fd = rx_desc->client_fd;
 
-    const auto [parsed, head] = this->parse_request_head(view, 0);
+    const auto [parsed, head] = this->parse_request_head(rx_view, 0);
 
     if(parsed == HeadState::INCOMPLETE)
     {
@@ -369,25 +338,31 @@ namespace HttpServer::Http
 
     const auto meth_enum = toMethodEnum(head.method);
 
-    uint32_t expected = HttpServer::file_user_count.value.load(std::memory_order_acquire);
-    for(; (expected & FILES_MAP_BLOCKED) > 0;)
+    for(;;)
     {
-      std::this_thread::sleep_for(std::chrono::milliseconds{ 1 }); // reloading files will take a while thanks to I/O ...
-      expected = HttpServer::file_user_count.value.load(std::memory_order_acquire);
-    }
+      uint32_t expected = HttpServer::file_user_count.value.load(std::memory_order_acquire);
+      for(; (expected & FILES_MAP_BLOCKED) > 0;)
+      {
+        std::this_thread::sleep_for(std::chrono::milliseconds{ 1 }); // reloading files will take a while thanks to I/O ...
+        expected = HttpServer::file_user_count.value.load(std::memory_order_acquire);
+      }
 
-    HttpServer::file_user_count.value.fetch_add(1, std::memory_order_release); // BLOCKED was 0, added 1 to user count
+      if(HttpServer::file_user_count.value.compare_exchange_strong(expected, expected + 1, std::memory_order_acquire, std::memory_order_relaxed))
+      {
+        break;
+      }
+    }
 
     switch(meth_enum)
     {
     case MethodEnum::GET:
       if(head.gzip)
       {
-        this->handle<MethodEnum::GET, Compression::GZIP>(parsed, head, rx_desc);
+        tx_desc->len = this->handle<MethodEnum::GET, Compression::GZIP>(parsed, head, tx_ptr);
       }
       else
       {
-        this->handle<MethodEnum::GET, Compression::NONE>(parsed, head, rx_desc);
+        tx_desc->len = this->handle<MethodEnum::GET, Compression::NONE>(parsed, head, tx_ptr);
       }
       break;
 
@@ -397,17 +372,13 @@ namespace HttpServer::Http
     case MethodEnum::INVALID:
     default:
     {
-      auto *tx_desc = socket->wait_for_tx_packet();
-      char *tx_ptr = socket->get_tx_umem_ptr() + tx_desc->addr;
-      size_t len = craft_http_error_response(tx_ptr, ErrorCode::UnsupportedMethod);
-
-      tx_desc->client_fd = rx_desc->client_fd;
-      tx_desc->len = static_cast<unsigned>(len);
-      socket->wait_for_tx_release(tx_desc);
-      socket->wait_for_rx_release(rx_desc);
+      tx_desc->len = craft_http_error_response(tx_ptr, ErrorCode::UnsupportedMethod);
     }
     break;
     }
+
+    socket->wait_for_tx_release(tx_desc);
+    socket->wait_for_rx_release(rx_desc);
 
     HttpServer::file_user_count.value.fetch_sub(1, std::memory_order_acquire);
 

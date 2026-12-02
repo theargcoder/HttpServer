@@ -60,7 +60,7 @@ namespace HttpServer::Http
 
   public:
     template <MethodEnum, Compression>
-    unsigned handle(const HeadState &state, const RequestHead &head, io_packet_desc *packet);
+    unsigned handle(const HeadState &state, const RequestHead &head, char *tx_ptr);
 
     void handle_rx(io_packet_desc *rx_desc);
 

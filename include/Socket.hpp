@@ -9,7 +9,7 @@
 
 #include <liburing.h>
 
-#include "include/Defines.hpp"
+#include "include/Crypto.hpp"
 #include "include/Http.hpp"
 
 namespace HttpServer
@@ -17,6 +17,7 @@ namespace HttpServer
   class Socket
   {
   private:
+    Crypto::TLS crypto;
     Http::Http http;
 
   public:

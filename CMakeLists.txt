@@ -34,7 +34,9 @@ target_include_directories(picohttpparser
                            PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/dependencies)
 
 # HttpServer library
-add_library(HttpServer STATIC src/Socket.cpp src/Http.cpp src/HttpServer.cpp)
+add_library(HttpServer STATIC src/Socket.cpp src/Http.cpp src/HttpServer.cpp
+                              src/Crypto.cpp)
+
 set_target_properties(HttpServer PROPERTIES INTERPROCEDURAL_OPTIMIZATION
                                             ${IPO_SUPPORTED})
 target_include_directories(HttpServer PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

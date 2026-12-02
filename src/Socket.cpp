@@ -709,8 +709,7 @@ namespace HttpServer
           }
           else
           {
-            // A buffer is back in the kernel's pool. Any receives stopped by
-            // ENOBUFS can now be armed again.
+            // A buffer is back in the kernel's pool. Any receives stopped by ENOBUFS can now be armed again.
             this->retry_pending_recv = true;
           }
 
@@ -723,8 +722,7 @@ namespace HttpServer
 
           if(result == -ENOBUFS)
           {
-            // This multishot receive is now terminated. Re-arm after a buffer
-            // has been returned to RX_GID.
+            // This multishot receive is now terminated. Re-arm after a buffer has been returned to RX_GID.
             this->queue_pending_recv(client_fd, false);
             continue;
           }
@@ -756,12 +754,17 @@ namespace HttpServer
           const uint32_t bid = cqe->flags >> IORING_CQE_BUFFER_SHIFT;
 
           io_packet_desc *desc = &this->rx_ring[bid];
+          char *rx_ptr = this->get_rx_umem_ptr() + desc->addr;
           desc->addr = static_cast<uint64_t>(bid) * static_cast<uint64_t>(CHUNK_SIZE);
           desc->client_fd = client_fd;
           desc->len = static_cast<uint32_t>(result);
           desc->flags = desc_event::PROCESSING;
 
-          this->http.handle_rx(desc);
+          // first octet for TLS always in [0x14, 0x18] - https://en.wikipedia.org/wiki/Transport_Layer_Security
+          if(desc->len > 0 && 0x13 < rx_ptr[0] && rx_ptr[0] < 0x19)
+            this->crypto.handle_rx(&this->http, desc);
+          else
+            this->http.handle_rx(desc);
 
           // A multishot receive with no F_MORE has ended. It must be re-armed,
           // but only after this CQE's buffer is returned to the provided pool.
