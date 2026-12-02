@@ -522,6 +522,8 @@ namespace HttpServer
       return;
     }
 
+    this->crypto.close_connection(fd);
+
     ::shutdown(fd, SHUT_RDWR);
     ::close(fd);
   }
@@ -676,6 +678,9 @@ namespace HttpServer
           {
             const int client_fd = result;
 
+            if(listener_index == 1)
+              this->crypto.add_connection(client_fd);
+
             if(!this->add_recv_request(client_fd))
             {
               this->queue_pending_recv(client_fd, true);
@@ -729,10 +734,10 @@ namespace HttpServer
 
           if(result < 0)
           {
-            if(result != -ECANCELED)
-            {
-              std::println(stderr, "[error] recv fd {} failed: {}", client_fd, -result);
-            }
+            if(result == -ECANCELED)
+              continue;
+
+            std::println(stderr, "[error] recv fd {} failed: {}", client_fd, -result);
 
             this->close_connection(client_fd);
             continue;
@@ -754,15 +759,13 @@ namespace HttpServer
           const uint32_t bid = cqe->flags >> IORING_CQE_BUFFER_SHIFT;
 
           io_packet_desc *desc = &this->rx_ring[bid];
-          char *rx_ptr = this->get_rx_umem_ptr() + desc->addr;
           desc->addr = static_cast<uint64_t>(bid) * static_cast<uint64_t>(CHUNK_SIZE);
           desc->client_fd = client_fd;
           desc->len = static_cast<uint32_t>(result);
           desc->flags = desc_event::PROCESSING;
 
-          // first octet for TLS always in [0x14, 0x18] - https://en.wikipedia.org/wiki/Transport_Layer_Security
-          if(desc->len > 0 && 0x13 < rx_ptr[0] && rx_ptr[0] < 0x19)
-            this->crypto.handle_rx(&this->http, desc);
+          if(auto tls_it = this->crypto.find_connection(client_fd); tls_it != this->crypto.connection_end())
+            this->crypto.handle_rx(&this->http, tls_it, desc);
           else
             this->http.handle_rx(desc);
 

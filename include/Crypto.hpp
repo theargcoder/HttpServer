@@ -42,8 +42,8 @@ namespace HttpServer::Crypto
 
     TLSConnection(const TLSConnection &) = delete;
     TLSConnection &operator=(const TLSConnection &) = delete;
-    TLSConnection(TLSConnection &&other) noexcept = delete;
-    TLSConnection &operator=(TLSConnection &&other) noexcept = delete;
+    TLSConnection(TLSConnection &&other) noexcept;
+    TLSConnection &operator=(TLSConnection &&other) noexcept;
 
     void set_rx_buffer(const char *ptr, size_t len);
     void set_tx_buffer(char *ptr, size_t capacity);
@@ -73,7 +73,14 @@ namespace HttpServer::Crypto
     TLS &operator=(TLS &&) noexcept = delete;
 
   public:
-    void handle_rx(Http::Http *http, HttpServer::io_packet_desc *rx_desc);
+    // clang-format off
+    decltype(fd_to_connection)::iterator connection_end() noexcept { return this->fd_to_connection.end(); };
+    // clang-format on
+    void add_connection(uint32_t fd);
+    decltype(fd_to_connection)::iterator find_connection(uint32_t fd);
+    void close_connection(uint32_t fd) noexcept;
+
+    void handle_rx(Http::Http *http, decltype(fd_to_connection)::iterator it, HttpServer::io_packet_desc *rx_desc);
   };
 
 } // namespace HttpServer::Crypto

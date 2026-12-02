@@ -117,28 +117,62 @@ namespace HttpServer::Crypto
     if(!ssl)
       throw std::runtime_error("SSL_new failed");
 
-    rbio = BIO_new(get_bio_method());
-    wbio = BIO_new(get_bio_method());
+    this->rbio = BIO_new(get_bio_method());
+    this->wbio = BIO_new(get_bio_method());
 
-    if(!rbio || !wbio)
+    if(this->rbio == nullptr || this->wbio == nullptr)
     {
-      BIO_free(rbio);
-      BIO_free(wbio);
-      SSL_free(ssl);
+      BIO_free(this->rbio);
+      BIO_free(this->wbio);
+      SSL_free(this->ssl);
       throw std::runtime_error("BIO_new failed");
     }
 
-    BIO_set_data(rbio, this);
-    BIO_set_data(wbio, this);
+    BIO_set_data(this->rbio, this);
+    BIO_set_data(this->wbio, this);
 
-    SSL_set_bio(ssl, rbio, wbio);
+    SSL_set_bio(this->ssl, this->rbio, this->wbio);
 
-    SSL_set_accept_state(ssl);
+    SSL_set_accept_state(this->ssl);
   }
 
   TLSConnection::~TLSConnection()
   {
     SSL_free(ssl);
+  }
+
+  TLSConnection::TLSConnection(TLSConnection &&other) noexcept : ssl(other.ssl), rbio(other.rbio), wbio(other.wbio)
+  {
+    other.ssl = nullptr;
+    other.rbio = nullptr;
+    other.wbio = nullptr;
+    if(this->rbio != nullptr)
+      BIO_set_data(this->rbio, this);
+    if(this->wbio != nullptr)
+      BIO_set_data(this->wbio, this);
+  }
+
+  // Move assignment
+  TLSConnection &TLSConnection::operator=(TLSConnection &&other) noexcept
+  {
+    if(this != &other)
+    {
+      SSL_free(ssl); // Clean up current resources
+
+      ssl = other.ssl;
+      rbio = other.rbio;
+      wbio = other.wbio;
+
+      other.ssl = nullptr;
+      other.rbio = nullptr;
+      other.wbio = nullptr;
+
+      if(this->rbio != nullptr)
+        BIO_set_data(this->rbio, this);
+      if(this->wbio != nullptr)
+        BIO_set_data(this->wbio, this);
+    }
+    return *this;
   }
 
   TLS::TLS() : ctx(SSL_CTX_new(TLS_server_method()))
@@ -169,13 +203,31 @@ namespace HttpServer::Crypto
     }
   }
 
-  void TLS::handle_rx(Http::Http *http, HttpServer::io_packet_desc *rx_desc)
+  void TLS::add_connection(uint32_t fd)
+  {
+    fd_to_connection.insert_or_assign(fd, TLSConnection{ ctx });
+  }
+
+  decltype(TLS::fd_to_connection)::iterator TLS::find_connection(uint32_t fd)
+  {
+    return fd_to_connection.find(fd);
+  }
+
+  void TLS::close_connection(uint32_t fd) noexcept
+  {
+    auto it = this->fd_to_connection.find(fd);
+
+    if(it == this->fd_to_connection.end())
+      return;
+
+    this->fd_to_connection.erase(it);
+  }
+
+  void TLS::handle_rx(Http::Http *http, decltype(TLS::fd_to_connection)::iterator it, HttpServer::io_packet_desc *rx_desc)
   {
     char decrypt_buff[HttpServer::CHUNK_SIZE + 4096];
     char response_buff[HttpServer::CHUNK_SIZE + 4096];
 
-    // 1. Find or construct the connection.
-    auto [it, inserted] = fd_to_connection.try_emplace(rx_desc->client_fd, ctx);
     auto &connection = it->second;
 
     // 2. Acquire the TX buffer.
